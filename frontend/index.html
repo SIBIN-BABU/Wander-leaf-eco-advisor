@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Wander Leaf — Eco-Travel Advisor</title>
+<style>
+  :root{
+    --green:#2e9e5b; --amber:#e6962b; --red:#d64545;
+    --bg:#f4f7f5; --bot:#ffffff; --user:#2e9e5b; --ink:#1f2d27; --muted:#6b7c74;
+  }
+  *{box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+  body{margin:0;background:var(--bg);color:var(--ink)}
+  .app{max-width:480px;margin:0 auto;height:100vh;display:flex;flex-direction:column;background:var(--bg)}
+  header{background:linear-gradient(135deg,#2e9e5b,#1f7a45);color:#fff;padding:16px 20px;display:flex;align-items:center;gap:10px}
+  header h1{font-size:17px;margin:0;font-weight:600}
+  header .sub{font-size:12px;opacity:.85;margin-top:2px}
+  #handover-banner{display:none;background:#fff4e0;color:#8a5a00;border-left:4px solid var(--amber);
+    padding:10px 16px;font-size:13px;font-weight:500}
+  #messages{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:10px}
+  .bubble{max-width:82%;padding:10px 14px;border-radius:16px;font-size:14px;line-height:1.45;white-space:pre-wrap;word-wrap:break-word}
+  .bot{background:var(--bot);align-self:flex-start;border:1px solid #e3e9e5;border-bottom-left-radius:4px}
+  .user{background:var(--user);color:#fff;align-self:flex-end;border-bottom-right-radius:4px}
+  /* Hotel carousel: horizontal scroll row with arrow navigation */
+  .carousel-wrap{position:relative;align-self:flex-start;width:100%;max-width:100%}
+  .carousel{display:flex;gap:10px;overflow-x:auto;padding:6px 34px 12px;
+    scroll-snap-type:x mandatory;scroll-behavior:smooth}
+  .carousel::-webkit-scrollbar{height:8px}
+  .carousel::-webkit-scrollbar-thumb{background:#bcccc3;border-radius:4px}
+  .carousel .card{flex:0 0 200px;min-width:200px;max-width:200px;min-height:122px;
+    display:flex;flex-direction:column;gap:6px;scroll-snap-align:start;box-shadow:0 1px 4px rgba(0,0,0,.06)}
+  .carousel-nav{position:absolute;top:46%;transform:translateY(-50%);background:#fff;border:1px solid #d3ddd7;
+    border-radius:50%;width:30px;height:30px;cursor:pointer;font-size:18px;line-height:1;
+    display:flex;align-items:center;justify-content:center;box-shadow:0 1px 5px rgba(0,0,0,.15);z-index:2}
+  .carousel-nav.left{left:0} .carousel-nav.right{right:0}
+  .carousel-label{align-self:flex-start;font-size:12px;color:var(--muted);margin:2px 0 -2px}
+  .card{background:#fff;border-radius:12px;padding:12px 14px;border:1px solid #e3e9e5;border-left:6px solid #ccc}
+  .card.green{border-left-color:var(--green)}
+  .card.amber{border-left-color:var(--amber)}
+  .card.red{border-left-color:var(--red)}
+  .card .name{font-weight:600;font-size:14px}
+  .card .meta{font-size:12px;color:var(--muted);margin-top:3px}
+  .badge{display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600;color:#fff;margin-top:6px}
+  .badge.green{background:var(--green)} .badge.amber{background:var(--amber)} .badge.red{background:var(--red)}
+  .book{display:inline-block;margin-top:8px;font-size:12px;font-weight:600;color:#fff;
+    background:var(--green);padding:5px 12px;border-radius:14px;text-decoration:none}
+  .book:hover{background:#1f7a45}
+  .alert{align-self:flex-start;max-width:88%;background:#fdeaea;color:#a12d2d;border:1px solid #f3c6c6;
+    border-left:5px solid var(--red);border-radius:10px;padding:10px 14px;font-size:13px;font-weight:500}
+  /* Carbon comparison bar chart */
+  .compare{align-self:flex-start;background:#fff;border-radius:12px;padding:12px 14px;border:1px solid #e3e9e5;width:92%;max-width:92%}
+  .compare h4{margin:0 0 10px;font-size:13px;color:var(--ink)}
+  .compare .row{display:flex;align-items:center;gap:8px;margin:6px 0;font-size:12px}
+  .compare .label{width:64px;text-transform:capitalize;color:var(--muted)}
+  .compare .track{flex:1;background:#f0f4f2;border-radius:6px;overflow:hidden;height:16px}
+  .compare .fill{height:100%;border-radius:6px}
+  .compare .fill.green{background:var(--green)} .compare .fill.amber{background:var(--amber)} .compare .fill.red{background:var(--red)}
+  .compare .val{width:74px;text-align:right;color:var(--ink);font-weight:600}
+  .carbon{align-self:flex-start;background:#fff;border-radius:12px;padding:12px 14px;border:1px solid #e3e9e5;max-width:82%}
+  .carbon .big{font-size:20px;font-weight:700}
+  .quick{display:flex;flex-wrap:wrap;gap:8px;align-self:flex-start;margin-top:2px}
+  .quick button{background:#fff;border:1.5px solid var(--green);color:var(--green);border-radius:18px;
+    padding:7px 14px;font-size:13px;cursor:pointer;transition:.15s}
+  .quick button:hover{background:var(--green);color:#fff}
+  footer{display:flex;gap:8px;padding:12px;background:#fff;border-top:1px solid #e3e9e5}
+  #input{flex:1;border:1px solid #d3ddd7;border-radius:22px;padding:11px 16px;font-size:14px;outline:none}
+  #send{background:var(--green);color:#fff;border:none;border-radius:22px;padding:0 20px;font-size:14px;font-weight:600;cursor:pointer}
+  .typing{font-size:12px;color:var(--muted);align-self:flex-start;font-style:italic}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div style="font-size:24px">🌍 </div>
+    <div>
+      <h1>WANDER LEAF </h1>
+      <div class="sub">Your Sustainable tourism planning assistant</div>
+    </div>
+  </header>
+  <div id="handover-banner">🤝 This conversation has been escalated to a human travel specialist.</div>
+  <div id="messages" role="log" aria-live="polite" aria-label="Chat conversation"></div>
+  <footer>
+    <input id="input" placeholder="Type a message…" autocomplete="off" />
+    <button id="send">Send</button>
+  </footer>
+</div>
+
+<script>
+// ------- Config -------
+const RASA_URL = "http://localhost:5005/webhooks/rest/webhook";
+const SENDER = "web-user-" + Math.random().toString(36).slice(2, 8);
+const messagesEl = document.getElementById("messages");
+const inputEl = document.getElementById("input");
+
+const bandEmoji = {green:"🟢", amber:"🟠", red:"🔴"};
+
+function scrollDown(){ messagesEl.scrollTop = messagesEl.scrollHeight; }
+
+function addBubble(text, who){
+  const d = document.createElement("div");
+  d.className = "bubble " + who;
+  d.textContent = text;
+  messagesEl.appendChild(d); scrollDown();
+}
+
+function addQuickReplies(buttons){
+  const wrap = document.createElement("div");
+  wrap.className = "quick";
+  buttons.forEach(b=>{
+    const btn = document.createElement("button");
+    btn.textContent = b.title;
+    btn.onclick = ()=>{ wrap.remove(); send(b.payload, b.title); };
+    wrap.appendChild(btn);
+  });
+  messagesEl.appendChild(wrap); scrollDown();
+}
+
+function addAlert(text){
+  const a = document.createElement("div");
+  a.className = "alert";
+  a.setAttribute("role","alert");
+  a.textContent = "⚠️ " + text;
+  messagesEl.appendChild(a); scrollDown();
+}
+
+function addHotelCards(payload){
+  const label = document.createElement("div");
+  label.className = "carousel-label";
+  label.textContent = "Use ‹ › or swipe to compare eco-stays";
+  messagesEl.appendChild(label);
+
+  const wrap = document.createElement("div");
+  wrap.className = "carousel-wrap";
+
+  const row = document.createElement("div");
+  row.className = "carousel";           // horizontal scrolling carousel
+  payload.cards.forEach(c=>{
+    const card = document.createElement("div");
+    card.className = "card " + c.band;
+    const book = c.booking_url ? `<a class="book" href="${c.booking_url}" target="_blank" rel="noopener">Book →</a>` : "";
+    card.innerHTML =
+      `<div class="name">${bandEmoji[c.band]||""} ${c.name}</div>`+
+      `<div class="meta">${c.certification}<br>€${c.price_per_night_eur}/night · ${c.carbon_per_night_kg} kg CO₂e/night</div>`+
+      `<span class="badge ${c.band}" title="Carbon impact band based on CO₂e per night">${c.band.toUpperCase()} CARBON</span>`+
+      book;
+    row.appendChild(card);
+  });
+
+  const leftBtn = document.createElement("button");
+  leftBtn.className = "carousel-nav left"; leftBtn.textContent = "‹";
+  leftBtn.setAttribute("aria-label","Previous hotel");
+  leftBtn.onclick = ()=> row.scrollBy({left:-220, behavior:"smooth"});
+
+  const rightBtn = document.createElement("button");
+  rightBtn.className = "carousel-nav right"; rightBtn.textContent = "›";
+  rightBtn.setAttribute("aria-label","Next hotel");
+  rightBtn.onclick = ()=> row.scrollBy({left:220, behavior:"smooth"});
+
+  wrap.appendChild(leftBtn);
+  wrap.appendChild(row);
+  wrap.appendChild(rightBtn);
+  messagesEl.appendChild(wrap); scrollDown();
+
+  // Explicit high-emission alert when any option is red.
+  const highEmission = payload.cards.filter(c=> c.band === "red");
+  if(highEmission.length){
+    addAlert(`${highEmission.map(h=>h.name).join(", ")} ${highEmission.length>1?"are":"is"} a high-emission option — consider a greener stay or a carbon offset.`);
+  }
+}
+
+function addCarbonCard(p){
+  const d = document.createElement("div");
+  d.className = "carbon";
+  d.innerHTML =
+    `<div>${bandEmoji[p.band]} Carbon footprint · ${p.transport_mode}, ~${p.distance_km} km</div>`+
+    `<div class="big" style="color:var(--${p.band})">${p.co2e_kg} kg CO₂e</div>`+
+    `<div class="meta" style="font-size:12px;color:var(--muted)">Source: ${p.source}</div>`;
+  messagesEl.appendChild(d); scrollDown();
+  if(p.band === "red"){
+    addAlert(`This is a high-emission travel option (${p.co2e_kg} kg CO₂e). Consider rail or offsetting the journey.`);
+  }
+}
+
+function addCarbonCompare(p){
+  const max = Math.max(...p.modes.map(m=>m.co2e_kg), 1);
+  const wrap = document.createElement("div");
+  wrap.className = "compare";
+  let rows = `<h4>Carbon by transport mode (~${Math.round(p.distance_km)} km)</h4>`;
+  p.modes.forEach(m=>{
+    const pct = Math.max((m.co2e_kg/max)*100, 2);
+    rows += `<div class="row"><span class="label">${m.mode}</span>`+
+            `<span class="track"><span class="fill ${m.band}" style="width:${pct}%"></span></span>`+
+            `<span class="val">${m.co2e_kg} kg</span></div>`;
+  });
+  wrap.innerHTML = rows;
+  messagesEl.appendChild(wrap); scrollDown();
+}
+
+function addFlightCard(p){
+  const wrap = document.createElement("div");
+  wrap.className = "carbon";
+  const detail = p.price
+    ? `from €${p.price}${p.airline ? " · "+p.airline : ""}${p.depart ? " · dep "+p.depart : ""}`
+    : "live fares available";
+  wrap.innerHTML =
+    `<div>✈️ Flight ${p.origin} → ${p.destination}</div>`+
+    `<div class="big" style="color:var(--green)">${p.price ? "€"+p.price : "Search fares"}</div>`+
+    `<div class="meta" style="font-size:12px;color:var(--muted)">${detail}</div>`+
+    (p.booking_url ? `<a class="book" href="${p.booking_url}" target="_blank" rel="noopener">Book flight →</a>` : "");
+  messagesEl.appendChild(wrap); scrollDown();
+}
+
+function handleCustom(custom){
+  if(!custom || !custom.type) return;
+  if(custom.type === "hotel_cards") addHotelCards(custom);
+  else if(custom.type === "carbon_card") addCarbonCard(custom);
+  else if(custom.type === "carbon_compare") addCarbonCompare(custom);
+  else if(custom.type === "flight_card") addFlightCard(custom);
+  else if(custom.type === "handover") document.getElementById("handover-banner").style.display = "block";
+}
+
+async function send(message, displayText){
+  if(!message) return;
+  addBubble(displayText || message, "user");
+  inputEl.value = "";
+  const typing = document.createElement("div");
+  typing.className = "typing"; typing.textContent = "Advisor is typing…";
+  messagesEl.appendChild(typing); scrollDown();
+  try{
+    const res = await fetch(RASA_URL, {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({ sender: SENDER, message })
+    });
+    const data = await res.json();
+    typing.remove();
+    data.forEach(item=>{
+      if(item.text) addBubble(item.text, "bot");
+      if(item.custom) handleCustom(item.custom);
+      if(item.buttons && item.buttons.length) addQuickReplies(item.buttons);
+    });
+  }catch(err){
+    typing.remove();
+    addBubble("⚠️ Couldn't reach the bot. Make sure `rasa run --enable-api --cors \"*\"` and the action server are running.", "bot");
+  }
+}
+
+document.getElementById("send").onclick = ()=> send(inputEl.value.trim());
+inputEl.addEventListener("keydown", e=>{ if(e.key==="Enter") send(inputEl.value.trim()); });
+
+// Greeting on load
+window.addEventListener("load", ()=> setTimeout(()=> send("hi"), 400));
+</script>
+</body>
+</html>

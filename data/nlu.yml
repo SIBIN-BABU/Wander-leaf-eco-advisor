@@ -1,0 +1,398 @@
+version: "3.1"
+
+nlu:
+  - intent: greet
+    examples: |
+      - hi
+      - hey
+      - hello
+      - good morning
+      - good evening
+      - good afternoon
+      - hey there
+      - hi there
+      - greetings
+      - hello there
+      - hiya
+      - howdy
+      - hey bot
+      - hi advisor
+      - morning
+      - hello eco advisor
+      - hi I need some help
+      - good day
+      - hey, are you there
+      - hello can you help me
+      - hi there advisor
+      - yo
+      - hey good morning
+
+  - intent: goodbye
+    examples: |
+      - bye
+      - goodbye
+      - see you
+      - see you later
+      - that's all thanks
+      - catch you later
+      - good night
+      - bye bye
+      - talk later
+      - I'm done
+      - that will be all
+      - see ya
+      - take care
+      - end chat
+      - goodbye for now
+      - that's everything thanks bye
+      - I have to go
+      - close the chat
+      - see you soon
+      - cheers bye
+      - ok bye
+      - thanks bye
+
+  - intent: affirm
+    examples: |
+      - yes
+      - yeah
+      - correct
+      - that's right
+      - sounds good
+      - sure
+      - ok
+      - okay
+      - yes please
+      - go ahead
+      - absolutely
+      - definitely
+      - that works
+      - yep
+      - of course
+      - perfect
+      - yes that's correct
+      - sounds great
+      - please do
+      - that's fine
+      - go for it
+      - yes let's do that
+      - indeed
+      - that's what I want
+
+  - intent: deny
+    examples: |
+      - no
+      - nope
+      - not really
+      - no thanks
+      - don't
+      - that's wrong
+      - cancel
+      - no thank you
+      - nah
+      - not now
+      - stop
+      - I don't think so
+      - never mind
+      - that's not right
+      - no don't do that
+      - not interested
+      - skip that
+      - I'd rather not
+      - no that's incorrect
+      - please don't
+      - definitely not
+      - leave it
+
+  - intent: thank
+    examples: |
+      - thanks
+      - thank you
+      - thanks a lot
+      - much appreciated
+      - cheers
+      - thank you so much
+      - thanks for the help
+      - that's helpful thanks
+      - appreciate it
+      - many thanks
+      - that's really helpful thank you
+      - thanks so much for this
+      - great thanks
+      - perfect thank you
+      - cheers for that
+      - thank you very much
+      - awesome thanks
+
+  - intent: bot_challenge
+    examples: |
+      - are you a bot
+      - are you human
+      - am I talking to a robot
+      - are you a real person
+      - who are you
+      - are you AI
+      - is this a chatbot
+      - are you a machine
+      - what are you
+      - are you real
+      - am I chatting with a human
+      - are you powered by AI
+      - is a person reading this
+      - are you automated
+      - are you a virtual assistant
+      - who am I talking to
+      - are you software
+      - is this an AI
+
+  - intent: request_recommendation
+    examples: |
+      - I want to plan a sustainable trip
+      - help me plan an eco-friendly holiday
+      - recommend some green travel options
+      - I'd like to plan an environmentally friendly trip
+      - can you suggest eco hotels
+      - plan a low carbon trip for me
+      - I need sustainable travel recommendations
+      - suggest a responsible travel itinerary
+      - help me plan a green getaway
+      - I want to travel sustainably
+      - help me plan a holiday
+      - I want to book an eco trip
+      - can you help me plan my travel
+      - find me sustainable accommodation
+      - I'm looking for green travel advice
+      - plan an eco vacation
+      - help me organise a responsible trip
+      - I want eco-friendly travel suggestions
+      - recommend sustainable places to stay
+      - help me plan where to go
+
+  - intent: provide_trip_details
+    examples: |
+      - I want to go to [Lisbon](destination)
+      - I'm travelling to [Copenhagen](destination)
+      - planning a trip to [Kyoto](destination)
+      - I'd like to visit [Costa Rica](destination)
+      - heading to [Barcelona](destination) [next month](travel_dates)
+      - I want to go to [Amsterdam](destination) from [London](origin)
+      - travelling from [Berlin](origin) to [Oslo](destination)
+      - let's go to [Tokyo](destination)
+      - I am thinking about [Paris](destination)
+      - take me to [Kyoto](destination)
+      - my destination is [Lisbon](destination)
+      - I will visit [Copenhagen](destination)
+      - my budget is [low](budget)
+      - I have a [mid-range](budget) budget
+      - budget is [high](budget)
+      - I can spend a [premium](budget) amount
+      - keep it [budget](budget) friendly
+      - around [mid-range](budget) please
+      - my budget is [medium](budget)
+      - dates are [12-18 August](travel_dates)
+      - I'll travel [next week](travel_dates)
+      - travelling [next month](travel_dates)
+      - I plan to go in [July](travel_dates)
+      - sometime in [early September](travel_dates)
+      - from [3 to 10 June](travel_dates)
+      - sustainability is [very important](sustainability_level) to me
+      - I care [a lot](sustainability_level) about the environment
+      - sustainability is [not a priority](sustainability_level)
+      - it's [somewhat](sustainability_level) important
+      - I want it [very important](sustainability_level)
+      - eco impact is [high](sustainability_level) priority
+      - I want to travel by [train](transport_mode)
+      - prefer to go by [flight](transport_mode)
+      - I'd like to take the [train](transport_mode)
+      - by [bus](transport_mode) please
+      - [Lisbon](destination), [mid-range](budget), [next month](travel_dates)
+      - [Kyoto](destination) on a [low](budget) budget
+      - visit [Copenhagen](destination) with [high](sustainability_level) sustainability
+
+  - intent: ask_carbon_footprint
+    examples: |
+      - what's the carbon footprint of flying to [Tokyo](destination)
+      - how much CO2 does a [train](transport_mode) trip produce
+      - estimate the emissions for my trip
+      - what are the carbon emissions from [London](origin) to [Paris](destination)
+      - calculate the carbon footprint
+      - how green is travelling by [flight](transport_mode)
+      - compare emissions of train vs plane
+      - what is the environmental impact of this journey
+      - how much carbon will my flight produce
+      - what's the CO2 of going by [bus](transport_mode)
+      - tell me the emissions for a [flight](transport_mode)
+      - carbon footprint of my trip please
+      - how polluting is flying to [Lisbon](destination)
+      - what are the emissions for travelling to [Kyoto](destination)
+      - estimate CO2 for [train](transport_mode) travel
+      - how much greenhouse gas does this trip emit
+      - what's the carbon cost of flying to [Bangkok](destination)
+      - calculate emissions from [Berlin](origin) to [Bali](destination)
+      - how much CO2 to fly to [Reykjavik](destination)
+      - what are the emissions by [car](transport_mode)
+      - carbon footprint for a flight to [Vancouver](destination)
+      - how much pollution does my journey cause
+      - emissions estimate please
+      - what is the CO2e of this trip
+
+  - intent: request_human_advisor
+    examples: |
+      - I want to talk to a human
+      - connect me to a travel advisor
+      - can I speak to a real person
+      - this is too complex, I need an expert
+      - escalate to a human
+      - I'd like personalised consultation
+      - transfer me to a specialist
+      - can a human help me plan this
+      - put me through to an agent
+      - I need to speak with someone
+      - get me a human advisor
+      - I want expert help
+      - connect me with a consultant
+      - can you hand me over to a person
+      - I'd prefer to talk to a real travel agent
+      - I need human assistance
+      - let me speak to a travel expert
+      - hand this over to a person
+      - I want to chat with a real agent
+      - can someone from your team help
+      - please escalate this
+      - get me a real consultant
+
+  - intent: book_flight
+    examples: |
+      - book a flight
+      - i want to book a flight
+      - find me a flight
+      - get me a flight
+      - book flight tickets
+      - i need to book flights
+      - book me a flight to [Tokyo](destination)
+      - search flights to [Rome](destination)
+      - flights from [London](origin) to [Bangkok](destination)
+      - book a flight from [Delhi](origin) to [Lisbon](destination)
+      - find flights from [Berlin](origin) to [Bali](destination)
+      - i want to fly to [Copenhagen](destination)
+      - book a flight from [Paris](origin)
+      - i need a plane ticket
+      - help me book a flight
+      - find flights for me
+      - book airfare to [Vienna](destination)
+      - i want to fly from [Madrid](origin) to [Rome](destination)
+      - get me plane tickets to [Bangkok](destination)
+      - reserve a flight
+      - look for flights from [Dublin](origin)
+      - book my air travel
+
+  - intent: eco_question
+    examples: |
+      - is flying worse than taking the train
+      - how can I travel more sustainably
+      - what is carbon offsetting
+      - why is air travel so bad for the environment
+      - give me tips for eco-friendly travel
+      - what does eco-certified mean
+      - how do I reduce my travel carbon footprint
+      - is it better to drive or fly
+      - what are the most sustainable ways to travel
+      - explain greenwashing in tourism
+      - how does a carbon offset work
+      - what makes a hotel sustainable
+      - should I pay for a carbon offset
+      - what is slow travel
+      - how bad is cruise travel for the planet
+      - tell me about sustainable tourism
+      - what is the greenest way to get around a city
+      - how can I support local communities when I travel
+      - why should I choose eco-certified hotels
+      - what are the benefits of sustainable tourism
+      - how does tourism affect the environment
+      - what can I do to travel responsibly
+      - explain the impact of flights on climate
+      - are trains really greener than planes
+      - how do I pick a green hotel
+      - what is responsible travel
+
+  - intent: out_of_scope
+    examples: |
+      - what's the weather like
+      - tell me a joke
+      - book me a taxi
+      - what's the stock price of Tesla
+      - order me a pizza
+      - who won the football
+      - what time is it
+      - play some music
+      - what's the news today
+      - can you do my homework
+      - what's your favourite colour
+      - tell me about politics
+      - what's 2 plus 2
+      - write me a poem
+      - what's the capital of France
+      - recommend a movie
+      - how do I cook pasta
+      - what's the meaning of life
+      - sing a song
+      - who is the president
+
+# ---------------------------------------------------------------------------
+# Lookup tables boost entity extraction for destinations.
+# ---------------------------------------------------------------------------
+  - lookup: destination
+    examples: |
+      - Lisbon
+      - Copenhagen
+      - Kyoto
+      - Costa Rica
+      - Barcelona
+      - Amsterdam
+      - Oslo
+      - Tokyo
+      - Paris
+      - Berlin
+      - Rome
+      - Madrid
+      - Vienna
+      - Stockholm
+      - Helsinki
+      - Dublin
+      - Porto
+      - Reykjavik
+      - Bangkok
+      - Bali
+      - Vancouver
+      - Cape Town
+      - Singapore
+      - Sydney
+      - New York
+      - Dubai
+      - Munich
+      - Edinburgh
+
+# ---------------------------------------------------------------------------
+# Synonyms normalise entity VALUES so the form receives consistent slots.
+# ---------------------------------------------------------------------------
+  - synonym: medium
+    examples: |
+      - mid-range
+      - mid range
+      - moderate
+      - somewhat
+
+  - synonym: high
+    examples: |
+      - very important
+      - a lot
+      - premium
+      - top priority
+      - high priority
+
+  - synonym: low
+    examples: |
+      - not a priority
+      - cheap
+      - budget friendly
+      - low priority
