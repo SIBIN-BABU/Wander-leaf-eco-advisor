@@ -41,6 +41,11 @@ rules:
       - intent: book_flight
       - action: action_book_flight
 
+  - rule: Start planning when the user names a place or travel wish
+    steps:
+      - intent: plan_trip
+      - action: action_start_trip
+
   # ---- Trip intake form activation / submission ----
   - rule: Activate trip intake form
     steps:

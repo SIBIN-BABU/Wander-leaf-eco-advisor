@@ -123,6 +123,9 @@ nlu:
       - cheers for that
       - thank you very much
       - awesome thanks
+      - biii
+      - have a nice day
+      
 
   - intent: bot_challenge
     examples: |
@@ -167,6 +170,32 @@ nlu:
       - I want eco-friendly travel suggestions
       - recommend sustainable places to stay
       - help me plan where to go
+      - i want to go 
+
+
+  - intent: plan_trip
+    examples: |
+      - I would like to travel to [Germany](destination)
+      - I want to travel to [Delhi](destination)
+      - I want to go to [Goa](destination)
+      - I'd like to visit [Italy](destination)
+      - take me to [Spain](destination)
+      - I am planning a trip to [Thailand](destination)
+      - can you plan a trip to [Japan](destination)
+      - I want to visit [Belgium](destination)
+      - thinking of travelling to [Portugal](destination)
+      - [Germany](destination)
+      - [Delhi](destination)
+      - [Goa](destination)
+      - [Belgium](destination)
+      - [India](destination)
+      - [France](destination)
+      - I would like to travel
+      - I want to plan a trip somewhere
+      - help me plan a trip to [Bali](destination)
+      - I'm thinking about visiting [Vietnam](destination)
+      - plan my holiday to [Greece](destination)
+      - i want to go 
 
   - intent: provide_trip_details
     examples: |
@@ -371,6 +400,20 @@ nlu:
       - Dubai
       - Munich
       - Edinburgh
+      - Delhi
+      - Goa
+      - Mumbai
+      - Germany
+      - India
+      - France
+      - Italy
+      - Spain
+      - Portugal
+      - Japan
+      - Thailand
+      - Belgium
+      - Greece
+      - Vietnam
 
 # ---------------------------------------------------------------------------
 # Synonyms normalise entity VALUES so the form receives consistent slots.

@@ -14,6 +14,7 @@ intents:
   - thank
   - bot_challenge
   - request_recommendation
+  - plan_trip
   - provide_trip_details
   - ask_carbon_footprint
   - request_human_advisor
@@ -169,6 +170,7 @@ actions:
   - action_llm_advisor
   - action_ask_destination
   - action_book_flight
+  - action_start_trip
   - validate_trip_intake_form
 
 forms:

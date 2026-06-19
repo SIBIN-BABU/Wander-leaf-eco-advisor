@@ -24,12 +24,31 @@ import json
 import os
 import logging
 import math
-from datetime import date, timedelta
+import re
+import difflib
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Text
 
+try:
+    from dateutil import parser as _dateparser
+    from dateutil.relativedelta import relativedelta as _relativedelta
+    _HAS_DATEUTIL = True
+except ImportError:
+    _HAS_DATEUTIL = False
+
 import requests
 from urllib.parse import quote
+
+# Load the project .env into this process on import, so the action server always
+# has the API keys/tokens regardless of how it was launched. (rasa run actions
+# does NOT auto-load .env, which is why fares could be missing if the shell
+# hadn't sourced it.) Done before the os.getenv() reads further down.
+try:
+    from dotenv import load_dotenv
+    load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+except ImportError:
+    pass
 
 from rasa_sdk import Action, FormValidationAction, Tracker
 from rasa_sdk.events import SlotSet, FollowupAction
@@ -100,11 +119,44 @@ CITY_COORDS = {
 }
 
 
-def _coords(place: Text):
-    """Look up coordinates, tolerating case differences."""
+_GEOCODE_CACHE: Dict[str, Any] = {}
+
+
+def geocode_place(place: Text):
+    """
+    Resolve ANY real place name to (lat, lon) using the free OpenStreetMap
+    Nominatim service. Cached per process; returns None on failure so callers
+    fall back gracefully. No API key required.
+    """
     if not place:
         return None
-    return CITY_COORDS.get(place) or CITY_COORDS.get(place.title())
+    key = place.strip().lower()
+    if key in _GEOCODE_CACHE:
+        return _GEOCODE_CACHE[key]
+    try:
+        resp = requests.get(
+            "https://nominatim.openstreetmap.org/search",
+            params={"q": place, "format": "json", "limit": 1},
+            headers={"User-Agent": "WanderLeaf-EcoTravelAdvisor/1.0"},
+            timeout=8,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        coords = (float(data[0]["lat"]), float(data[0]["lon"])) if data else None
+    except (requests.RequestException, KeyError, ValueError, IndexError) as exc:
+        logger.warning("Geocoding failed for %s: %s", place, exc)
+        coords = None
+    _GEOCODE_CACHE[key] = coords
+    return coords
+
+
+def _coords(place: Text):
+    """Look up coordinates: curated list first, then live geocoding for any place."""
+    if not place:
+        return None
+    return (CITY_COORDS.get(place)
+            or CITY_COORDS.get(place.title())
+            or geocode_place(place))
 
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -140,6 +192,195 @@ def load_db() -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Travel-date parsing & validation.
+# Understands relative phrases ("next month", "next week"), month names,
+# day-month ranges ("12-18 August") and explicit dates ("2026-08-15").
+# Returns the intended *departure* date so we can (a) reject past/invalid dates
+# and (b) fetch live flight fares for the user's actual month/day.
+# ---------------------------------------------------------------------------
+_MONTHS = {
+    "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3,
+    "april": 4, "apr": 4, "may": 5, "june": 6, "jun": 6, "july": 7, "jul": 7,
+    "august": 8, "aug": 8, "september": 9, "sept": 9, "sep": 9, "october": 10,
+    "oct": 10, "november": 11, "nov": 11, "december": 12, "dec": 12,
+}
+
+
+def parse_travel_date(text: Text) -> Optional[date]:
+    """Best-effort parse of a free-form travel date into a departure date.
+    Returns None if nothing date-like can be understood."""
+    if not text:
+        return None
+    t = str(text).strip().lower()
+    today = date.today()
+
+    # 1) Relative phrases.
+    if "today" in t:
+        return today
+    if "tomorrow" in t:
+        return today + timedelta(days=1)
+    if "next week" in t:
+        return today + timedelta(days=7)
+    if "next month" in t:
+        if _HAS_DATEUTIL:
+            return (today.replace(day=1) + _relativedelta(months=1))
+        m, y = (today.month % 12) + 1, today.year + (1 if today.month == 12 else 0)
+        return date(y, m, 1)
+    if "this weekend" in t or "weekend" in t:
+        return today + timedelta(days=(5 - today.weekday()) % 7)
+
+    # 2) Month name (+ optional day, e.g. "12-18 August" or "August").
+    month = next((num for name, num in _MONTHS.items() if re.search(rf"\b{name}\b", t)), None)
+    if month:
+        year_match = re.search(r"\b(20\d{2})\b", t)
+        day_match = re.search(r"\b([0-3]?\d)\b", t)
+        day = int(day_match.group(1)) if day_match else 1
+        if not (1 <= day <= 31):
+            day = 1
+        # If the user gave an explicit year, honour it (so a past year is caught).
+        if year_match:
+            try:
+                return date(int(year_match.group(1)), month, day)
+            except ValueError:
+                return None
+        # Otherwise pick the next future occurrence of that month/day.
+        for year in (today.year, today.year + 1):
+            try:
+                cand = date(year, month, day)
+            except ValueError:
+                return None
+            if cand >= today:
+                return cand
+        return None
+
+    # 3) Explicit / fuzzy dates via dateutil ("2026-08-15", "15/08/2026").
+    if _HAS_DATEUTIL:
+        try:
+            base = datetime(today.year, today.month, today.day)
+            parsed = _dateparser.parse(str(text), fuzzy=True, default=base)
+            return parsed.date()
+        except (ValueError, OverflowError, TypeError):
+            return None
+    return None
+
+
+def departure_param_from_slot(travel_dates: Text) -> Optional[Text]:
+    """Convert the travel_dates slot into a Travelpayouts 'departure_at' value
+    (YYYY-MM-DD) so live fares match the user's chosen date; None if unparseable."""
+    parsed = parse_travel_date(travel_dates)
+    return parsed.strftime("%Y-%m-%d") if parsed else None
+
+
+def supported_destinations() -> List[str]:
+    """The canonical list of destinations Wander Leaf currently plans trips for
+    (the keys of the curated eco-certified database)."""
+    return list(load_db().get("destinations", {}).keys())
+
+
+def match_destination(name: Text):
+    """Case-insensitive (and typo-tolerant) match of a single place string to a
+    supported destination. Returns the canonical key (e.g. 'Costa Rica') or None."""
+    if not name:
+        return None
+    cleaned = name.strip().lower()
+    dests = supported_destinations()
+    # 1) Exact, case-insensitive.
+    for dest in dests:
+        if dest.lower() == cleaned:
+            return dest
+    # 2) Fuzzy (handles typos like 'barelona' -> 'Barcelona').
+    names_lower = [d.lower() for d in dests]
+    close = difflib.get_close_matches(cleaned, names_lower, n=1, cutoff=0.82)
+    if close:
+        return dests[names_lower.index(close[0])]
+    return None
+
+
+def find_destination_in_text(text: Text):
+    """Scan a free-form message for ANY supported destination, regardless of
+    sentence length, with fuzzy matching for typos. Returns the canonical key
+    or None. This makes routing robust even when NLU misses the place."""
+    if not text:
+        return None
+    t = text.strip().lower()
+    dests = supported_destinations()
+    # 1) Direct word-boundary mention ("i want to go to barcelona please").
+    for dest in dests:
+        if re.search(rf"\b{re.escape(dest.lower())}\b", t):
+            return dest
+    # 2) Fuzzy match on individual words (typos / misspellings).
+    names_lower = [d.lower() for d in dests]
+    first_tokens = {d.lower().split()[0]: d for d in dests}
+    for w in (w for w in re.findall(r"[a-z]+", t) if len(w) >= 4):
+        hit = difflib.get_close_matches(w, list(first_tokens.keys()), n=1, cutoff=0.82)
+        if hit:
+            return first_tokens[hit[0]]
+        hit = difflib.get_close_matches(w, names_lower, n=1, cutoff=0.82)
+        if hit:
+            return dests[names_lower.index(hit[0])]
+    return None
+
+
+# Leading filler phrases (longest first) we strip to isolate a place name.
+_PLACE_FILLERS = [
+    "i would like to travel to", "i would like to go to", "i would like to visit",
+    "i would like to", "i want to travel to", "i want to go to", "i want to visit",
+    "i wanna go to", "i'd like to travel to", "i'd like to go to", "i'd like to visit",
+    "i'd like to", "i want to", "i wanna", "i'm thinking of", "thinking of",
+    "looking to go to", "looking to", "take me to", "plan a sustainable trip to",
+    "plan a trip to", "plan my trip to", "travelling to", "traveling to",
+    "heading to", "off to", "going to", "lets go to", "let's go to",
+    "travel to", "go to", "go", "visit", "to",
+]
+
+
+def strip_to_place(text: Text) -> Text:
+    """Remove leading travel filler so we can test the remainder as a place name.
+    e.g. 'i want to malta' -> 'malta', 'plan a trip to oslo' -> 'oslo'."""
+    if not text:
+        return ""
+    t = text.strip().strip(" .!?")
+    low = t.lower()
+    for filler in _PLACE_FILLERS:
+        if low.startswith(filler + " "):
+            return t[len(filler):].strip(" .!?")
+        if low == filler:
+            return ""
+    return t
+
+
+def looks_like_real_place(candidate: Text) -> bool:
+    """True if the candidate resolves to real coordinates or live listings."""
+    if not candidate or len(candidate.split()) > 3:
+        return False
+    cand = candidate.title()
+    if _coords(cand) is not None:
+        return True
+    if TRAVELPAYOUTS_TOKEN and fetch_tp_hotels(cand, limit=1):
+        return True
+    return False
+
+
+def destination_buttons() -> List[Dict[Text, Any]]:
+    """Quick-reply buttons for every supported destination."""
+    return [
+        {"title": city, "payload": '/provide_trip_details{"destination":"%s"}' % city}
+        for city in supported_destinations()
+    ]
+
+
+def unsupported_destination_message() -> Text:
+    """Polite message shown when a user names a place we don't support yet."""
+    dests = supported_destinations()
+    listed = ", ".join(dests[:-1]) + " and " + dests[-1] if len(dests) > 1 else (dests[0] if dests else "")
+    return (
+        f"Sorry — right now Wander Leaf only plans trips to these "
+        f"{len(dests)} eco-certified destinations: {listed}. "
+        "Please pick one of them below."
+    )
+
+
+# ---------------------------------------------------------------------------
 # Amadeus for Developers sandbox client (Task 4 requirement).
 # Maps each curated destination to its Amadeus city (IATA) code, fetches live
 # hotel availability, and degrades gracefully to the curated DB on any failure.
@@ -148,26 +389,119 @@ AMADEUS_TOKEN_URL = "https://test.api.amadeus.com/v1/security/oauth2/token"
 AMADEUS_HOTELS_URL = "https://test.api.amadeus.com/v1/reference-data/locations/hotels/by-city"
 AMADEUS_FLIGHTS_URL = "https://test.api.amadeus.com/v2/shopping/flight-offers"
 
+# IATA (city) codes for ALL 14 supported destinations, so live flight fares
+# can be resolved for every route the bot offers.
 CITY_CODES = {
     "Lisbon": "LIS",
     "Copenhagen": "CPH",
-    "Kyoto": "OSA",        # nearest Amadeus city code (Osaka)
+    "Kyoto": "OSA",        # nearest city code (Osaka serves Kyoto)
     "Costa Rica": "SJO",   # San Jose
+    "Barcelona": "BCN",
+    "Amsterdam": "AMS",
+    "Rome": "ROM",
+    "Reykjavik": "REK",
+    "Bangkok": "BKK",
+    "Bali": "DPS",         # Denpasar
+    "Vienna": "VIE",
+    "Vancouver": "YVR",
+    "Stockholm": "STO",
+    "Cape Town": "CPT",
 }
 
-# Common origin cities -> IATA codes (extend as needed); falls back to CITY_CODES.
+# Common origin cities -> IATA codes. resolve_code falls back to CITY_CODES, so
+# any supported destination also works as an origin.
 ORIGIN_CODES = {
     "London": "LON", "Berlin": "BER", "Paris": "PAR", "Madrid": "MAD",
     "Amsterdam": "AMS", "Rome": "ROM", "Dublin": "DUB", "Oslo": "OSL",
     "Stockholm": "STO", "Vienna": "VIE", "Lisbon": "LIS", "Copenhagen": "CPH",
+    "Delhi": "DEL", "Mumbai": "BOM", "New Delhi": "DEL", "Bangalore": "BLR",
+    "New York": "NYC", "Singapore": "SIN", "Dubai": "DXB", "Tokyo": "TYO",
+    "Sydney": "SYD", "Toronto": "YTO", "Munich": "MUC", "Frankfurt": "FRA",
+    "Bangkok": "BKK", "Barcelona": "BCN", "Cape Town": "CPT", "Vancouver": "YVR",
 }
 
 
-def resolve_code(place: Text) -> Text:
-    """Resolve a city name to an IATA code for Amadeus calls."""
+# Free, token-free Travelpayouts autocomplete: resolves ANY city/airport the
+# user types to a real IATA code so we can fetch live fares for arbitrary origins.
+TP_AUTOCOMPLETE_URL = "https://autocomplete.travelpayouts.com/places2"
+_PLACE_CACHE: Dict[str, tuple] = {}
+
+
+def resolve_place(place: Text) -> tuple:
+    """Resolve a free-text place to (iata_code, kind).
+    kind is one of 'city', 'airport', 'country' or '' (unresolved).
+    Static maps are tried first (fast, offline); then the Travelpayouts
+    autocomplete API handles any other real city. Results are cached."""
     if not place:
-        return ""
-    return ORIGIN_CODES.get(place) or CITY_CODES.get(place, "")
+        return ("", "")
+    p = place.strip()
+    # 1) Static maps (treated as cities).
+    code = (ORIGIN_CODES.get(p) or ORIGIN_CODES.get(p.title())
+            or CITY_CODES.get(p) or CITY_CODES.get(p.title()))
+    if code:
+        return (code, "city")
+    # 2) Live autocomplete lookup, cached.
+    key = p.lower()
+    if key in _PLACE_CACHE:
+        return _PLACE_CACHE[key]
+    result = ("", "")
+    try:
+        resp = requests.get(
+            TP_AUTOCOMPLETE_URL,
+            params={"term": p, "locale": "en"},
+            timeout=8,
+        )
+        resp.raise_for_status()
+        data = resp.json() or []
+        if data:
+            top = data[0]
+            kind = top.get("type", "")
+            if kind == "country":
+                result = ("", "country")      # a country isn't a single airport
+            elif top.get("code"):
+                result = (top["code"], kind or "city")
+    except (requests.RequestException, ValueError) as exc:
+        logger.warning("Place autocomplete failed for %r: %s", place, exc)
+    _PLACE_CACHE[key] = result
+    return result
+
+
+def resolve_code(place: Text) -> Text:
+    """Resolve a city name to an IATA code (static maps + live autocomplete)."""
+    return resolve_place(place)[0]
+
+
+# Common country names caught instantly (offline) so we can always tell the user
+# to enter a city. The autocomplete API (resolve_place) is the broader fallback.
+_COUNTRY_NAMES = {
+    "afghanistan", "argentina", "australia", "austria", "bangladesh", "belgium",
+    "bhutan", "brazil", "canada", "china", "colombia", "denmark", "egypt",
+    "england", "finland", "france", "germany", "greece", "iceland", "india",
+    "indonesia", "iran", "iraq", "ireland", "italy", "japan", "kenya", "malaysia",
+    "mexico", "morocco", "nepal", "netherlands", "new zealand", "nigeria",
+    "norway", "pakistan", "peru", "philippines", "poland", "portugal", "qatar",
+    "russia", "saudi arabia", "scotland", "singapore", "south africa",
+    "south korea", "korea", "spain", "sri lanka", "sweden", "switzerland",
+    "thailand", "turkey", "uae", "uk", "united kingdom", "united states", "usa",
+    "america", "united arab emirates", "vietnam", "wales",
+}
+
+
+def is_country(place: Text) -> bool:
+    """True if the place is a country (no single airport). Static list first,
+    then the autocomplete 'country' type as a fallback."""
+    if not place:
+        return False
+    if place.strip().lower() in _COUNTRY_NAMES:
+        return True
+    return resolve_place(place)[1] == "country"
+
+
+# Standard guidance shown whenever someone enters a country instead of a city.
+def city_not_country_message(place: Text) -> Text:
+    return (f"'{str(place).strip().title()}' is a country — please enter a "
+            "specific city (with an airport), like 'Berlin', 'Delhi' or "
+            "'Toronto', so I can find real fares.")
 
 
 class AmadeusClient:
@@ -292,9 +626,11 @@ TP_FLIGHTS_URL = "https://api.travelpayouts.com/aviasales/v3/prices_for_dates"
 TP_HOTELS_URL = "https://engine.hotellook.com/api/v2/lookup.json"
 
 
-def hotel_booking_url(city: Text) -> Text:
-    """Real Hotellook booking/search deep-link for a city (where booking happens)."""
-    url = f"https://search.hotellook.com/?destination={quote(city or '')}"
+def hotel_booking_url(city: Text, hotel_name: Text = "") -> Text:
+    """Hotellook search deep-link. Includes the hotel name as a search hint so the
+    partner site surfaces the closest match, falling back to a city-level search."""
+    query = (f"{hotel_name} {city}".strip()) if hotel_name else (city or "")
+    url = f"https://search.hotellook.com/?destination={quote(query)}"
     return url + (f"&marker={TRAVELPAYOUTS_MARKER}" if TRAVELPAYOUTS_MARKER else "")
 
 
@@ -305,34 +641,60 @@ def flight_booking_url(origin: Text, destination: Text) -> Text:
     return url + (f"?marker={TRAVELPAYOUTS_MARKER}" if TRAVELPAYOUTS_MARKER else "")
 
 
-def fetch_tp_flight(origin: Text, destination: Text) -> Optional[Dict[str, Any]]:
-    """Cheapest real flight price for the route from Travelpayouts/Aviasales."""
+def _tp_flight_query(o_code: Text, d_code: Text,
+                     depart: Optional[Text]) -> List[Dict[str, Any]]:
+    """Single Travelpayouts prices_for_dates call. `depart` may be a specific
+    'YYYY-MM-DD', a 'YYYY-MM' month, or None (cheapest across all cached dates)."""
+    params = {"origin": o_code, "destination": d_code, "currency": "eur",
+              "sorting": "price", "limit": 5, "one_way": "true",
+              "token": TRAVELPAYOUTS_TOKEN}
+    if depart:
+        params["departure_at"] = depart
+    resp = requests.get(TP_FLIGHTS_URL, params=params, timeout=10)
+    resp.raise_for_status()
+    return resp.json().get("data", []) or []
+
+
+def fetch_tp_flight(origin: Text, destination: Text,
+                    depart: Optional[Text] = None) -> Optional[Dict[str, Any]]:
+    """Cheapest real flight price for the route from Travelpayouts/Aviasales.
+    The free 'prices_for_dates' endpoint only returns CACHED prices, so we try a
+    series of progressively broader queries to maximise the chance of a hit:
+      1) the user's exact date (YYYY-MM-DD)
+      2) that month (YYYY-MM)
+      3) ~30 days out (YYYY-MM)
+      4) any cached date (no departure filter)."""
     o_code, d_code = resolve_code(origin), resolve_code(destination)
     if not (TRAVELPAYOUTS_TOKEN and o_code and d_code):
         return None
-    try:
-        dep_month = (date.today() + timedelta(days=30)).strftime("%Y-%m")
-        resp = requests.get(
-            TP_FLIGHTS_URL,
-            params={"origin": o_code, "destination": d_code, "departure_at": dep_month,
-                    "currency": "eur", "sorting": "price", "limit": 5, "one_way": "true",
-                    "token": TRAVELPAYOUTS_TOKEN},
-            timeout=10,
-        )
-        resp.raise_for_status()
-        data = resp.json().get("data", [])
-        if not data:
-            return None
-        cheapest = min(data, key=lambda x: x.get("price", 1e12))
-        return {
-            "price": cheapest.get("price"),
-            "currency": "EUR",
-            "airline": cheapest.get("airline", "n/a"),
-            "depart": str(cheapest.get("departure_at", ""))[:10],
-        }
-    except (requests.RequestException, KeyError, ValueError) as exc:
-        logger.warning("Travelpayouts flight failed (%s->%s): %s", origin, destination, exc)
-        return None
+
+    attempts: List[Optional[Text]] = []
+    if depart:
+        attempts.append(depart)                 # exact day
+        attempts.append(depart[:7])             # that month
+    attempts.append((date.today() + timedelta(days=30)).strftime("%Y-%m"))
+    attempts.append(None)                       # any cached date
+    seen = set()
+
+    for dep_at in attempts:
+        if dep_at in seen:
+            continue
+        seen.add(dep_at)
+        try:
+            data = _tp_flight_query(o_code, d_code, dep_at)
+        except (requests.RequestException, KeyError, ValueError) as exc:
+            logger.warning("Travelpayouts flight failed (%s->%s, %s): %s",
+                           origin, destination, dep_at, exc)
+            continue
+        if data:
+            cheapest = min(data, key=lambda x: x.get("price", 1e12))
+            return {
+                "price": cheapest.get("price"),
+                "currency": "EUR",
+                "airline": cheapest.get("airline", "n/a"),
+                "depart": str(cheapest.get("departure_at", ""))[:10],
+            }
+    return None
 
 
 def fetch_tp_hotels(city: Text, limit: int = 4) -> List[Dict[str, Any]]:
@@ -432,6 +794,64 @@ def trip_carbon_band(total_kg: float) -> Text:
 class ValidateTripIntakeForm(FormValidationAction):
     def name(self) -> Text:
         return "validate_trip_intake_form"
+
+    def validate_destination(
+        self,
+        slot_value: Any,
+        dispatcher: CollectingDispatcher,
+        tracker: Tracker,
+        domain: Dict[Text, Any],
+    ) -> Dict[Text, Any]:
+        """Accept only supported destinations; otherwise re-ask with the options."""
+        canonical = match_destination(str(slot_value)) or find_destination_in_text(str(slot_value))
+        if canonical:
+            return {"destination": canonical}
+        dispatcher.utter_message(
+            text=unsupported_destination_message(),
+            buttons=destination_buttons(),
+        )
+        return {"destination": None}
+
+    def validate_origin(
+        self,
+        slot_value: Any,
+        dispatcher: CollectingDispatcher,
+        tracker: Tracker,
+        domain: Dict[Text, Any],
+    ) -> Dict[Text, Any]:
+        """Resolve the origin to a real city/airport so live fares work.
+        Reject a country (no single airport) and ask for a specific city."""
+        raw = str(slot_value).strip()
+        if is_country(raw):
+            dispatcher.utter_message(text=city_not_country_message(raw))
+            return {"origin": None}
+        # Accept any resolvable city/airport, or fall through gracefully if the
+        # lookup is unavailable (carbon still works via geocoding; fares may not).
+        return {"origin": raw.title()}
+
+    def validate_travel_dates(
+        self,
+        slot_value: Any,
+        dispatcher: CollectingDispatcher,
+        tracker: Tracker,
+        domain: Dict[Text, Any],
+    ) -> Dict[Text, Any]:
+        """Reject dates we can't understand or that fall in the past, and ask again."""
+        parsed = parse_travel_date(str(slot_value))
+        if parsed is None:
+            dispatcher.utter_message(
+                text=("I couldn't read that as a date. Try something like "
+                      "'next month', '12 August', or '2026-08-15'.")
+            )
+            return {"travel_dates": None}
+        if parsed < date.today():
+            dispatcher.utter_message(
+                text=(f"That date ({parsed.strftime('%d %b %Y')}) is in the past. "
+                      "Please give a future travel date.")
+            )
+            return {"travel_dates": None}
+        # Keep the user's wording for display; the live fare uses the parsed date.
+        return {"travel_dates": str(slot_value)}
 
     def validate_sustainability_level(
         self,
@@ -608,35 +1028,12 @@ class ActionTripRecommendation(Action):
         dest_data = db.get("destinations", {}).get(destination)
 
         if not dest_data:
-            # No curated eco-data: try REAL live hotels from Travelpayouts so we can
-            # still help with any city (eco-certification simply can't be verified).
-            tp = fetch_tp_hotels(destination)
-            if tp:
-                cards = [{
-                    "name": h["name"],
-                    "certification": "Live listing — eco-certification not verified",
-                    "price_per_night_eur": h["price"] or "n/a",
-                    "carbon_per_night_kg": "n/a",
-                    "band": "amber",
-                    "booking_url": hotel_booking_url(destination),
-                } for h in tp]
-                dispatcher.utter_message(json_message={
-                    "type": "hotel_cards", "destination": destination,
-                    "cards": cards, "transport": [], "activities": [],
-                })
-                dispatcher.utter_message(text=(
-                    f"I don't hold curated eco-certification data for {destination}, "
-                    f"but here are {len(tp)} real hotel listings (live prices from "
-                    "Travelpayouts). For verified eco-stays, try Lisbon, Copenhagen, "
-                    "Kyoto, Costa Rica, Barcelona, Amsterdam, Rome, Reykjavik, Bangkok, "
-                    "Bali, Vienna, Vancouver, Stockholm or Cape Town."
-                ))
-                return []
-            dispatcher.utter_message(text=(
-                f"I don't yet have data for '{destination}'. I have curated eco-data "
-                "for 14 destinations (e.g. Lisbon, Copenhagen, Kyoto, Bali, Bangkok). "
-                "Would you like to pick one, or talk to a human advisor?"
-            ))
+            # Safety net: destination isn't one of our supported, eco-certified
+            # destinations. Politely decline and show the supported options.
+            dispatcher.utter_message(
+                text=unsupported_destination_message(),
+                buttons=destination_buttons(),
+            )
             return []
 
         hotels = sorted(
@@ -648,7 +1045,7 @@ class ActionTripRecommendation(Action):
         cards = []
         for h in hotels[:3]:
             band = carbon_band(h.get("carbon_per_night_kg", 8))
-            cards.append({**h, "band": band, "booking_url": hotel_booking_url(destination)})
+            cards.append({**h, "band": band, "booking_url": hotel_booking_url(destination, h.get("name", ""))})
 
         transport = sorted(
             dest_data.get("transport_options", []),
@@ -683,7 +1080,8 @@ class ActionTripRecommendation(Action):
             )
 
         origin = tracker.get_slot("origin")
-        tp_flight = fetch_tp_flight(origin, destination)
+        dep = departure_param_from_slot(tracker.get_slot("travel_dates"))
+        tp_flight = fetch_tp_flight(origin, destination, dep)
         if tp_flight and tp_flight.get("price"):
             lines.append(
                 f"\n✈️ Live flight price (Travelpayouts): {origin} → {destination} "
@@ -764,6 +1162,47 @@ class ActionDefaultFallback(Action):
         return "action_default_fallback"
 
     def run(self, dispatcher, tracker, domain) -> List[Dict[Text, Any]]:
+        # Helpful shortcut: if the user simply typed a place name (e.g. "Lisbon",
+        # "Bali", "Paris"), treat it as the start of trip planning rather than an
+        # error. We accept any short message that matches a known destination, a
+        # known city coordinate, or a Travelpayouts live-data lookup.
+        user_msg = (tracker.latest_message.get("text") or "").strip()
+        in_form = (tracker.active_loop or {}).get("name") is not None
+        if user_msg and not in_form:
+            words = user_msg.split()
+            lowered = user_msg.lower()
+            travel_intent = any(k in lowered for k in (
+                "plan", "trip", "travel to", "go to", "go ", "want to go",
+                "wanna go", "visit", "holiday", "vacation", "getaway",
+                "fly to", "flight to", "take me to"))
+            # Scan for a supported destination (typo-tolerant, any length).
+            canonical = find_destination_in_text(user_msg)
+            if canonical:
+                # Start planning ONLY for a short place mention or a clear travel
+                # request. A longer info question that merely names the place
+                # (e.g. "other tourist attractions in amsterdam") should be
+                # answered by the advisor, not restart the form.
+                if len(words) <= 4 or travel_intent:
+                    dispatcher.utter_message(
+                        text=f"Great — let's plan a sustainable trip to {canonical}."
+                    )
+                    return [SlotSet("destination", canonical),
+                            FollowupAction("trip_intake_form")]
+                return [FollowupAction("action_llm_advisor")]
+
+            # No supported destination matched. Extract a candidate place (after
+            # stripping filler like "i want to ...") and, if it's a real place
+            # or the user clearly expressed travel intent, decline politely with
+            # the 14 supported options BEFORE any fallback/handover.
+            candidate = strip_to_place(user_msg)
+            if travel_intent or looks_like_real_place(candidate) \
+                    or looks_like_real_place(user_msg):
+                dispatcher.utter_message(
+                    text=unsupported_destination_message(),
+                    buttons=destination_buttons(),
+                )
+                return []
+
         # Count how many fallbacks have happened in a row.
         fallback_count = 0
         for event in reversed(tracker.events):
@@ -811,7 +1250,13 @@ class ActionBookFlight(Action):
             ))
             return []
 
-        flight = fetch_tp_flight(origin, destination)
+        # Live fares need a city/airport, not a country. Guide the user if needed.
+        if is_country(origin):
+            dispatcher.utter_message(text=city_not_country_message(origin))
+            return [SlotSet("origin", None)]
+
+        dep = departure_param_from_slot(tracker.get_slot("travel_dates"))
+        flight = fetch_tp_flight(origin, destination, dep)
         url = flight_booking_url(origin, destination)
         if flight and flight.get("price"):
             summary = (f"Cheapest fare from €{flight['price']} "
@@ -834,6 +1279,56 @@ class ActionBookFlight(Action):
         return []
 
 
+class ActionStartTrip(Action):
+    """Start trip planning from a free-form travel request, capturing whatever
+    destination the user named (entity, or by stripping filler words) and then
+    handing over to the intake form."""
+    def name(self) -> Text:
+        return "action_start_trip"
+
+    def run(self, dispatcher, tracker, domain) -> List[Dict[Text, Any]]:
+        dest = None
+        # 1) Use an extracted destination entity if present.
+        for ent in tracker.latest_message.get("entities", []):
+            if ent.get("entity") == "destination":
+                dest = ent.get("value")
+                break
+        # 2) Otherwise strip common filler from the raw message.
+        if not dest:
+            text = (tracker.latest_message.get("text") or "").strip()
+            lowered = text.lower()
+            for filler in ["i would like to travel to", "i would like to travel",
+                           "i want to travel to", "i want to travel", "i want to go to",
+                           "i would like to go to", "i'd like to visit", "i want to visit",
+                           "take me to", "plan a trip to", "plan a sustainable trip to",
+                           "travel to", "go to", "visit"]:
+                if filler in lowered:
+                    dest = text[lowered.index(filler) + len(filler):].strip(" .!?")
+                    break
+            if not dest and 1 <= len(text.split()) <= 3:
+                dest = text  # short message that is probably just the place
+
+        # Proceed only for a supported destination (typo-tolerant; also scans the
+        # whole message in case entity/filler extraction was imperfect).
+        canonical = (match_destination(dest) if dest else None) \
+            or find_destination_in_text(tracker.latest_message.get("text", ""))
+        if canonical:
+            return [SlotSet("destination", canonical),
+                    FollowupAction("trip_intake_form")]
+        if dest:
+            # Named something, but it isn't supported: politely decline + options.
+            dispatcher.utter_message(
+                text=unsupported_destination_message(),
+                buttons=destination_buttons(),
+            )
+            return [SlotSet("destination", None)]
+        dispatcher.utter_message(
+            text="Sounds good — which destination would you like to plan for?",
+            buttons=destination_buttons(),
+        )
+        return []
+
+
 class ActionAskDestination(Action):
     """
     Dynamically builds the destination quick-reply buttons from the database
@@ -844,18 +1339,13 @@ class ActionAskDestination(Action):
         return "action_ask_destination"
 
     def run(self, dispatcher, tracker, domain) -> List[Dict[Text, Any]]:
-        destinations = list(load_db().get("destinations", {}).keys())
-        buttons = [
-            {"title": city, "payload": '/provide_trip_details{"destination":"%s"}' % city}
-            for city in destinations
-        ]
         dispatcher.utter_message(
             text=(
-                "Which destination are you considering? Tap one of our eco-certified "
-                "picks below — or just type ANY city (e.g. Venice, New York, Singapore) "
-                "and I'll pull live options for it."
+                "Which destination are you considering? We currently plan trips to "
+                f"{len(supported_destinations())} eco-certified destinations — "
+                "tap one of the options below to get started."
             ),
-            buttons=buttons,
+            buttons=destination_buttons(),
         )
         return []
 
